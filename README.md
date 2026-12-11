@@ -1,5 +1,7 @@
 # qqPlayer
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/H7U02C6T2U)
+
 A WebView-based browser and floating player for Android, built for watching video on sites that do not have a native app. It supports tabs, Picture-in-Picture, a draggable and resizable overlay window, a page lock that prevents accidental navigation, and basic ad blocking.
 
 The app was written for a low-spec Android phone. It is not a general-purpose browser and does not try to be one. It is a focused tool for a specific use case: open a site, start a video, and keep watching while you do something else.
