@@ -7,9 +7,15 @@ A WebView-based browser and floating player for Android, built for watching vide
 The app was written for a low-spec Android phone. It is not a general-purpose browser and does not try to be one. It is a focused tool for a specific use case: open a site, start a video, and keep watching while you do something else.
 Download
 
-Pre-built APKs are available on the Releases page. Download the latest app-debug.apk and install it on your device. You will need to allow installation from unknown sources, since the app is not distributed through the Play Store.
+# How to Download/Install
+
+Pre-built APKs are available on the [Releases](https://github.com/lasagna22/qqPlayer/releases) page.
+You will need to allow installation from unknown sources, since the app is not distributed through the Play Store.
 
 The Releases page will always contain the most recent build. Older releases are kept for users who need a specific version.
+
+The source code is also included so you can check what permissions the app is asking for before you isntall it, as well as you can simpy build the app yourself or if you choose contribute to it or modify it.
+
 # What It Does
 
 Tabs. Open multiple sites in separate tabs. Tab titles update as pages load. Long-press a tab to copy its link, edit its URL, or close it.
