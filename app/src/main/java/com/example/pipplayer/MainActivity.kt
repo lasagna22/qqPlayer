@@ -48,16 +48,13 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
 
     private lateinit var rootLayout: FrameLayout
     private lateinit var tabCountButton: Button
+    private lateinit var actionButton: Button
     private lateinit var tabSwitcherOverlay: FrameLayout
     private lateinit var tabGrid: GridLayout
     private lateinit var contentContainer: FrameLayout
     private lateinit var urlInput: EditText
     private lateinit var loadButton: Button
     private lateinit var newTabButton: Button
-    private lateinit var pipButton: Button
-    private lateinit var floatButton: Button
-    private lateinit var clearDataButton: Button
-    private lateinit var lockButton: Button
 
     private data class Tab(val webView: WebView, var title: String, var url: String)
     private val tabs = mutableListOf<Tab>()
@@ -72,6 +69,15 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
     private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             applyLockState(intent?.getBooleanExtra("locked", false) ?: false)
+        }
+    }
+
+    private val floatUrlReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val url = intent?.getStringExtra("url") ?: return
+            if (tabs.isNotEmpty() && activeTabIndex in tabs.indices) {
+                tabs[activeTabIndex].url = url
+            }
         }
     }
 
@@ -128,33 +134,11 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
             }
         }
         tabActions.addView(newTabButton)
-        pipButton = Button(this).apply {
-            text = "PiP"
-            setOnClickListener { enterPip() }
+        actionButton = Button(this).apply {
+            text = "Actions"
+            setOnClickListener { showActionMenu(it) }
         }
-        tabActions.addView(pipButton)
-        floatButton = Button(this).apply {
-            text = "Float"
-            setOnClickListener { startFloatingPlayer() }
-        }
-        tabActions.addView(floatButton)
-        clearDataButton = Button(this).apply {
-            text = "Clear Data"
-            setOnClickListener { confirmClearData() }
-        }
-        tabActions.addView(clearDataButton)
-        lockButton = Button(this).apply {
-            text = "Lock"
-            setOnClickListener {
-                val newState = !pageLocked
-                applyLockState(newState)
-                sendBroadcast(Intent("com.example.pipplayer.LOCK_STATE").apply {
-                    putExtra("locked", newState)
-                    setPackage(packageName)
-                })
-            }
-        }
-        tabActions.addView(lockButton)
+        tabActions.addView(actionButton)
         mainLayout.addView(tabActions)
 
         contentContainer = FrameLayout(this).apply {
@@ -167,7 +151,6 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         rootLayout.addView(mainLayout)
         setContentView(rootLayout)
 
-        // Tab switcher overlay
         tabSwitcherOverlay = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -224,12 +207,45 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
             }
         })
 
-        val filter = IntentFilter("com.example.pipplayer.LOCK_STATE")
+        val filter = IntentFilter("com.qq.qqplayer.LOCK_STATE")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(lockReceiver, filter, RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(lockReceiver, filter)
         }
+
+        val floatFilter = IntentFilter("com.qq.qqplayer.FLOAT_URL")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(floatUrlReceiver, floatFilter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(floatUrlReceiver, floatFilter)
+        }
+    }
+
+    private fun showActionMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add("PiP").setOnMenuItemClickListener {
+            enterPip()
+            true
+        }
+        popup.menu.add("Float").setOnMenuItemClickListener {
+            startFloatingPlayer()
+            true
+        }
+        popup.menu.add("Clear Data").setOnMenuItemClickListener {
+            confirmClearData()
+            true
+        }
+        popup.menu.add(if (pageLocked) "Unlock" else "Lock").setOnMenuItemClickListener {
+            val newState = !pageLocked
+            applyLockState(newState)
+            sendBroadcast(Intent("com.qq.qqplayer.LOCK_STATE").apply {
+                putExtra("locked", newState)
+                setPackage(packageName)
+            })
+            true
+        }
+        popup.show()
     }
 
     private fun applyLockState(locked: Boolean) {
@@ -237,7 +253,7 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         urlInput.isEnabled = !locked
         loadButton.isEnabled = !locked
         newTabButton.isEnabled = !locked
-        lockButton.text = if (locked) "Unlock" else "Lock"
+        actionButton.text = if (locked) "Actions (Locked)" else "Actions"
         if (locked) Toast.makeText(this, "Page locked", Toast.LENGTH_SHORT).show()
         else Toast.makeText(this, "Page unlocked", Toast.LENGTH_SHORT).show()
     }
@@ -593,6 +609,10 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
     override fun onResume() {
         super.onResume()
         tabs.forEach { it.webView.onResume() }
+        val tab = tabs.getOrNull(activeTabIndex)
+        if (tab != null && tab.url.isNotEmpty() && tab.webView.url != tab.url) {
+            tab.webView.loadUrl(tab.url)
+        }
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
@@ -602,15 +622,13 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         loadButton.visibility = visibility
         tabCountButton.visibility = visibility
         newTabButton.visibility = visibility
-        pipButton.visibility = visibility
-        floatButton.visibility = visibility
-        clearDataButton.visibility = visibility
-        lockButton.visibility = visibility
+        actionButton.visibility = visibility
     }
 
     override fun onDestroy() {
         super.onDestroy()
         try { unregisterReceiver(lockReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(floatUrlReceiver) } catch (_: Exception) {}
         saveTabs()
         for (tab in tabs) {
             (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)

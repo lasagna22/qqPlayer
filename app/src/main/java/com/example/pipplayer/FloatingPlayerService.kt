@@ -15,6 +15,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -33,6 +34,7 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
     private lateinit var activeSlot: FrameLayout
     private lateinit var lockButton: Button
     private var menuView: View? = null
+    private var fullscreenHandleBar: LinearLayout? = null
 
     private var windowWidth = 800
     private var windowHeight = 450
@@ -47,6 +49,9 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
     private var isResizing = false
     private var locked = false
     private var activeControl: String = "move"
+
+    private var fullscreenView: View? = null
+    private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -98,6 +103,90 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
         settings.userAgentString = "Mozilla/5.0 (Linux; Android 13; SM-S901B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/112.0.0.0 Mobile Safari/537.36"
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = locked
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (url != null) {
+                    sendBroadcast(Intent("com.qq.qqplayer.FLOAT_URL").apply {
+                        putExtra("url", url)
+                        setPackage(packageName)
+                    })
+                }
+            }
+        }
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                if (fullscreenView != null) {
+                    callback.onCustomViewHidden()
+                    return
+                }
+                fullscreenView = view
+                fullscreenCallback = callback
+
+                floatingView.addView(view, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                ))
+                view.bringToFront()
+
+                // Small bar at the very bottom of the overlay, under the video's
+                // own control strip. Contains both handles side by side.
+                val handleBar = LinearLayout(this@FloatingPlayerService).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setBackgroundColor(Color.argb(90, 0, 0, 0))
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.WRAP_CONTENT, 40
+                    ).apply {
+                        gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                        setMargins(0, 0, 0, 4)
+                    }
+                }
+
+                val fsMoveHandle = TextView(this@FloatingPlayerService).apply {
+                    text = "✥"
+                    setTextColor(Color.WHITE)
+                    textSize = 12f
+                    gravity = Gravity.CENTER
+                    setBackgroundColor(Color.argb(36, 255, 255, 255))
+                    layoutParams = LinearLayout.LayoutParams(56, 40)
+                    setOnTouchListener(object : View.OnTouchListener {
+                        override fun onTouch(v: View, event: MotionEvent): Boolean {
+                            return handleMoveTouch(event)
+                        }
+                    })
+                }
+                handleBar.addView(fsMoveHandle)
+
+                val fsResizeHandle = TextView(this@FloatingPlayerService).apply {
+                    text = "⤡"
+                    setTextColor(Color.WHITE)
+                    textSize = 12f
+                    gravity = Gravity.CENTER
+                    setBackgroundColor(Color.argb(36, 255, 255, 255))
+                    layoutParams = LinearLayout.LayoutParams(56, 40)
+                    setOnTouchListener(object : View.OnTouchListener {
+                        override fun onTouch(v: View, event: MotionEvent): Boolean {
+                            return handleResizeTouch(event)
+                        }
+                    })
+                }
+                handleBar.addView(fsResizeHandle)
+
+                floatingView.addView(handleBar)
+                handleBar.bringToFront()
+                fullscreenHandleBar = handleBar
+            }
+
+            override fun onHideCustomView() {
+                fullscreenHandleBar?.let { floatingView.removeView(it) }
+                fullscreenHandleBar = null
+                fullscreenView?.let { view ->
+                    floatingView.removeView(view)
+                }
+                fullscreenView = null
+                fullscreenCallback?.onCustomViewHidden()
+                fullscreenCallback = null
+            }
         }
         outerLayout.addView(webView, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
