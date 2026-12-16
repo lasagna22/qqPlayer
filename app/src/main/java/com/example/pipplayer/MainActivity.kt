@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.Message
 import android.provider.Settings
 import android.util.Rational
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -31,8 +32,11 @@ import android.webkit.WebViewDatabase
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
+import android.widget.GridLayout
 import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -43,7 +47,9 @@ import java.net.URI
 class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
 
     private lateinit var rootLayout: FrameLayout
-    private lateinit var tabBar: LinearLayout
+    private lateinit var tabCountButton: Button
+    private lateinit var tabSwitcherOverlay: FrameLayout
+    private lateinit var tabGrid: GridLayout
     private lateinit var contentContainer: FrameLayout
     private lateinit var urlInput: EditText
     private lateinit var loadButton: Button
@@ -53,7 +59,7 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
     private lateinit var clearDataButton: Button
     private lateinit var lockButton: Button
 
-    private data class Tab(val webView: WebView, var title: String)
+    private data class Tab(val webView: WebView, var title: String, var url: String)
     private val tabs = mutableListOf<Tab>()
     private var activeTabIndex = 0
 
@@ -61,23 +67,17 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
     private var fullScreenCallback: WebChromeClient.CustomViewCallback? = null
 
     private lateinit var prefs: SharedPreferences
-
     private var pageLocked = false
 
     private val lockReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val locked = intent?.getBooleanExtra("locked", false) ?: false
-            applyLockState(locked)
+            applyLockState(intent?.getBooleanExtra("locked", false) ?: false)
         }
     }
 
     private val blockedDomains = setOf(
-        "doubleclick.net",
-        "googleadservices.com",
-        "googlesyndication.com",
-        "adservice.google.com",
-        "ads.tracker.net",
-        "analytics.adcompany.org",
+        "doubleclick.net", "googleadservices.com", "googlesyndication.com",
+        "adservice.google.com", "ads.tracker.net", "analytics.adcompany.org",
         "cdn.adnetwork.com"
     )
 
@@ -114,17 +114,12 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         inputRow.addView(loadButton)
         mainLayout.addView(inputRow)
 
-        val tabScroll = HorizontalScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-        tabBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tabScroll.addView(tabBar)
-        mainLayout.addView(tabScroll)
-
         val tabActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tabCountButton = Button(this).apply {
+            text = "Tabs: 1"
+            setOnClickListener { showTabSwitcher() }
+        }
+        tabActions.addView(tabCountButton)
         newTabButton = Button(this).apply {
             text = "+ New Tab"
             setOnClickListener {
@@ -148,14 +143,11 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
             setOnClickListener { confirmClearData() }
         }
         tabActions.addView(clearDataButton)
-
-        // Lock toggle in the main app
         lockButton = Button(this).apply {
             text = "Lock"
             setOnClickListener {
                 val newState = !pageLocked
                 applyLockState(newState)
-                // Broadcast so the float view stays in sync if it is running
                 sendBroadcast(Intent("com.example.pipplayer.LOCK_STATE").apply {
                     putExtra("locked", newState)
                     setPackage(packageName)
@@ -163,7 +155,6 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
             }
         }
         tabActions.addView(lockButton)
-
         mainLayout.addView(tabActions)
 
         contentContainer = FrameLayout(this).apply {
@@ -176,7 +167,47 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         rootLayout.addView(mainLayout)
         setContentView(rootLayout)
 
+        // Tab switcher overlay
+        tabSwitcherOverlay = FrameLayout(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(0xCC000000.toInt())
+            visibility = View.GONE
+        }
+
+        val closeSwitcherButton = Button(this).apply {
+            text = "Close"
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply { setMargins(16, 16, 16, 16) }
+            setOnClickListener { hideTabSwitcher() }
+        }
+        tabSwitcherOverlay.addView(closeSwitcherButton)
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        tabGrid = GridLayout(this).apply {
+            columnCount = 2
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+            setPadding(24, 72, 24, 24)
+        }
+        scroll.addView(tabGrid)
+        tabSwitcherOverlay.addView(scroll)
+        rootLayout.addView(tabSwitcherOverlay)
+
         restoreTabs()
+        updateTabCountButton()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val builder = PictureInPictureParams.Builder().setAutoEnterEnabled(true)
@@ -184,7 +215,13 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { handleBack() }
+            override fun handleOnBackPressed() {
+                if (tabSwitcherOverlay.visibility == View.VISIBLE) {
+                    hideTabSwitcher()
+                } else {
+                    handleBack()
+                }
+            }
         })
 
         val filter = IntentFilter("com.example.pipplayer.LOCK_STATE")
@@ -195,26 +232,15 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         }
     }
 
-    /**
-     * Applies the lock state to every UI element that can cause navigation,
-     * and updates the lock button label. Called both by the local lock button
-     * and by the broadcast receiver when the float view toggles the lock.
-     */
     private fun applyLockState(locked: Boolean) {
         pageLocked = locked
         urlInput.isEnabled = !locked
         loadButton.isEnabled = !locked
         newTabButton.isEnabled = !locked
         lockButton.text = if (locked) "Unlock" else "Lock"
-        if (locked) {
-            Toast.makeText(this, "Page locked: navigation disabled", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(this, "Page unlocked", Toast.LENGTH_SHORT).show()
-        }
+        if (locked) Toast.makeText(this, "Page locked", Toast.LENGTH_SHORT).show()
+        else Toast.makeText(this, "Page unlocked", Toast.LENGTH_SHORT).show()
     }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() { handleBack() }
 
     private fun handleBack() {
         if (tabs.isEmpty()) { finish(); return }
@@ -225,12 +251,8 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
     private fun resolveInput(input: String): String {
         val trimmed = input.trim()
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://") ||
-            trimmed.startsWith("file://") || trimmed.startsWith("about:")) {
-            return trimmed
-        }
-        if (trimmed.contains(".") && !trimmed.contains(" ")) {
-            return "https://$trimmed"
-        }
+            trimmed.startsWith("file://") || trimmed.startsWith("about:")) return trimmed
+        if (trimmed.contains(".") && !trimmed.contains(" ")) return "https://$trimmed"
         return "https://duckduckgo.com/?q=" + Uri.encode(trimmed)
     }
 
@@ -249,23 +271,16 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         settings.setGeolocationEnabled(false)
 
         webView.webChromeClient = object : WebChromeClient() {
-            override fun onCreateWindow(
-                view: WebView,
-                isDialog: Boolean,
-                isUserGesture: Boolean,
-                resultMsg: Message
-            ): Boolean {
-                if (!isUserGesture) return false
-                if (pageLocked) return false
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                if (!isUserGesture || pageLocked) return false
                 val newWebView = createWebView()
                 val transport = resultMsg.obj as WebView.WebViewTransport
                 transport.webView = newWebView
                 resultMsg.sendToTarget()
                 newWebView.loadUrl("about:blank")
-                tabs.add(Tab(newWebView, "Popup"))
+                tabs.add(Tab(newWebView, "Popup", "about:blank"))
                 contentContainer.addView(newWebView, FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
                 ))
                 switchToTab(tabs.size - 1)
                 return true
@@ -278,8 +293,7 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
                 val rootContent = findViewById<FrameLayout>(android.R.id.content)
                 if (rootContent.childCount > 0) rootContent.getChildAt(0).visibility = View.GONE
                 rootContent.addView(view, FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                 ))
                 updatePipParams()
             }
@@ -303,23 +317,17 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
                 val index = tabs.indexOfFirst { it.webView == view }
                 if (index >= 0 && title != null) {
                     tabs[index].title = title
-                    updateTabBar()
+                    updateTabCountButton()
                 }
             }
         }
 
         webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): Boolean {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 return pageLocked
             }
 
-            override fun shouldInterceptRequest(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): WebResourceResponse? {
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val url = request?.url?.toString() ?: return super.shouldInterceptRequest(view, request)
                 if (isBlockedAd(url)) {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -329,6 +337,11 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                val index = tabs.indexOfFirst { it.webView == view }
+                if (index >= 0 && url != null) {
+                    tabs[index].url = url
+                    updateTabCountButton()
+                }
                 view?.evaluateJavascript(getFingerprintMitigationJs(), null)
             }
         }
@@ -345,10 +358,9 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
     private fun addTab(url: String, title: String) {
         val webView = createWebView()
         webView.loadUrl(url)
-        tabs.add(Tab(webView, title))
+        tabs.add(Tab(webView, title, url))
         contentContainer.addView(webView, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
         ))
         switchToTab(tabs.size - 1)
     }
@@ -360,60 +372,78 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
             tab.webView.visibility = if (i == index) View.VISIBLE else View.GONE
         }
         urlInput.setText(tabs[index].webView.url ?: "")
-        updateTabBar()
+        updateTabCountButton()
     }
 
-    private fun updateTabBar() {
-        tabBar.removeAllViews()
-        tabs.forEachIndexed { i, tab ->
-            val tabButton = Button(this).apply {
-                text = tab.title
-                setOnClickListener { switchToTab(i) }
-                setOnLongClickListener { showTabContextMenu(i); true }
-            }
-            tabBar.addView(tabButton)
-        }
+    private fun updateTabCountButton() {
+        tabCountButton.text = "Tabs: ${tabs.size}"
     }
 
-    private fun showTabContextMenu(index: Int) {
-        if (index < 0 || index >= tabs.size) return
-        val tab = tabs[index]
-        val options = arrayOf("Copy Link", "Edit URL", "Close Tab")
-        AlertDialog.Builder(this)
-            .setTitle(tab.title)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> copyLink(tab)
-                    1 -> if (!pageLocked) editTabUrl(index)
-                    2 -> closeTab(index)
+    private fun showTabSwitcher() {
+        tabGrid.removeAllViews()
+        tabs.forEachIndexed { index, tab ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(0xFF2A2A2A.toInt())
+                setPadding(16, 16, 16, 16)
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = 0
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    setMargins(8, 8, 8, 8)
                 }
             }
-            .show()
-    }
-
-    private fun copyLink(tab: Tab) {
-        val url = tab.webView.url ?: return
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("URL", url))
-        Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun editTabUrl(index: Int) {
-        if (index < 0 || index >= tabs.size) return
-        val tab = tabs[index]
-        val input = EditText(this).apply {
-            setText(tab.webView.url ?: "")
-            setSingleLine()
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Edit URL")
-            .setView(input)
-            .setPositiveButton("Go") { _, _ ->
-                val newUrl = input.text.toString().trim()
-                if (newUrl.isNotEmpty()) tab.webView.loadUrl(resolveInput(newUrl))
+            val titleView = TextView(this).apply {
+                text = tab.title
+                setTextColor(0xFFFFFFFF.toInt())
+                textSize = 14f
+                maxLines = 2
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            card.addView(titleView)
+            val urlView = TextView(this).apply {
+                text = tab.url
+                setTextColor(0xFFAAAAAA.toInt())
+                textSize = 10f
+                maxLines = 1
+            }
+            card.addView(urlView)
+
+            card.setOnClickListener {
+                switchToTab(index)
+                hideTabSwitcher()
+            }
+            card.setOnLongClickListener {
+                showTabCardMenu(card, index)
+                true
+            }
+            tabGrid.addView(card)
+        }
+        tabSwitcherOverlay.visibility = View.VISIBLE
+    }
+
+    private fun hideTabSwitcher() {
+        tabSwitcherOverlay.visibility = View.GONE
+    }
+
+    private fun showTabCardMenu(anchor: View, index: Int) {
+        val tab = tabs[index]
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add("Copy URL").setOnMenuItemClickListener {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("URL", tab.url))
+            Toast.makeText(this, "URL copied", Toast.LENGTH_SHORT).show()
+            true
+        }
+        popup.menu.add("Open in New Tab").setOnMenuItemClickListener {
+            addTab(tab.url, tab.title)
+            hideTabSwitcher()
+            true
+        }
+        popup.menu.add("Close Tab").setOnMenuItemClickListener {
+            closeTab(index)
+            showTabSwitcher()
+            true
+        }
+        popup.show()
     }
 
     private fun closeTab(index: Int) {
@@ -430,7 +460,7 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
     private fun confirmClearData() {
         AlertDialog.Builder(this)
             .setTitle("Clear all browsing data?")
-            .setMessage("This will delete cookies, cache, history, form data, and local storage for all tabs. It cannot be undone.")
+            .setMessage("This will delete cookies, cache, history, form data, and local storage for all tabs.")
             .setPositiveButton("Clear") { _, _ -> clearAllData() }
             .setNegativeButton("Cancel", null)
             .show()
@@ -440,18 +470,15 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         val cookieManager = CookieManager.getInstance()
         cookieManager.removeAllCookies(null)
         cookieManager.flush()
-
         for (tab in tabs) {
             tab.webView.clearCache(true)
             tab.webView.clearHistory()
             tab.webView.clearFormData()
             tab.webView.clearSslPreferences()
         }
-
         WebStorage.getInstance().deleteAllData()
         WebViewDatabase.getInstance(this).clearHttpAuthUsernamePassword()
         WebViewDatabase.getInstance(this).clearFormData()
-
         prefs.edit().remove("tabs").apply()
         Toast.makeText(this, "All browsing data cleared", Toast.LENGTH_SHORT).show()
     }
@@ -469,12 +496,12 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
             val arr = JSONArray(stored)
             if (arr.length() == 0) { addTab("about:blank", "Tab 1"); return }
             for (i in 0 until arr.length()) {
+                val url = arr.getString(i)
                 val webView = createWebView()
-                webView.loadUrl(arr.getString(i))
-                tabs.add(Tab(webView, "Tab ${i + 1}"))
+                webView.loadUrl(url)
+                tabs.add(Tab(webView, "Tab ${i + 1}", url))
                 contentContainer.addView(webView, FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
                 ))
             }
             switchToTab(0)
@@ -568,19 +595,17 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         tabs.forEach { it.webView.onResume() }
     }
 
-    override fun onPictureInPictureModeChanged(
-        isInPictureInPictureMode: Boolean, newConfig: Configuration
-    ) {
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         val visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
         urlInput.visibility = visibility
         loadButton.visibility = visibility
+        tabCountButton.visibility = visibility
         newTabButton.visibility = visibility
         pipButton.visibility = visibility
         floatButton.visibility = visibility
         clearDataButton.visibility = visibility
         lockButton.visibility = visibility
-        tabBar.visibility = visibility
     }
 
     override fun onDestroy() {
