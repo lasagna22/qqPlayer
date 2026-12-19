@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.net.Uri
@@ -78,6 +79,19 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
             if (tabs.isNotEmpty() && activeTabIndex in tabs.indices) {
                 tabs[activeTabIndex].url = url
             }
+        }
+    }
+
+    private val newTabUrlReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val url = intent?.getStringExtra("url") ?: return
+            addTab(url, "Float")
+        }
+    }
+
+    private val orientationReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            toggleOrientation()
         }
     }
 
@@ -220,6 +234,30 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         } else {
             registerReceiver(floatUrlReceiver, floatFilter)
         }
+
+        val newTabFilter = IntentFilter("com.qq.qqplayer.NEW_TAB_URL")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(newTabUrlReceiver, newTabFilter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(newTabUrlReceiver, newTabFilter)
+        }
+
+        val orientFilter = IntentFilter("com.qq.qqplayer.TOGGLE_ORIENTATION")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(orientationReceiver, orientFilter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(orientationReceiver, orientFilter)
+        }
+    }
+
+    private fun toggleOrientation() {
+        val current = resources.configuration.orientation
+        val target = if (current == Configuration.ORIENTATION_LANDSCAPE) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        requestedOrientation = target
     }
 
     private fun showActionMenu(anchor: View) {
@@ -230,6 +268,10 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         }
         popup.menu.add("Float").setOnMenuItemClickListener {
             startFloatingPlayer()
+            true
+        }
+        popup.menu.add("Rotate").setOnMenuItemClickListener {
+            toggleOrientation()
             true
         }
         popup.menu.add("Clear Data").setOnMenuItemClickListener {
@@ -629,6 +671,8 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         super.onDestroy()
         try { unregisterReceiver(lockReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(floatUrlReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(newTabUrlReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(orientationReceiver) } catch (_: Exception) {}
         saveTabs()
         for (tab in tabs) {
             (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)

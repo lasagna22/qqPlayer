@@ -31,8 +31,6 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
     private lateinit var webView: WebView
     private lateinit var layoutParams: WindowManager.LayoutParams
     private lateinit var bottomBar: LinearLayout
-    private lateinit var activeSlot: FrameLayout
-    private lateinit var lockButton: Button
     private var menuView: View? = null
     private var fullscreenHandleBar: LinearLayout? = null
 
@@ -48,7 +46,6 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
     private var initialHeight = 0
     private var isResizing = false
     private var locked = false
-    private var activeControl: String = "move"
 
     private var fullscreenView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
@@ -101,6 +98,14 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
         settings.displayZoomControls = false
         settings.setSupportZoom(true)
         settings.userAgentString = "Mozilla/5.0 (Linux; Android 13; SM-S901B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/112.0.0.0 Mobile Safari/537.36"
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
+        webView.setOnTouchListener { v, event ->
+            if (event.action == MotionEvent.ACTION_DOWN && !v.hasFocus()) {
+                v.requestFocus()
+            }
+            false
+        }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = locked
 
@@ -129,8 +134,6 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
                 ))
                 view.bringToFront()
 
-                // Small bar at the very bottom of the overlay, under the video's
-                // own control strip. Contains both handles side by side.
                 val handleBar = LinearLayout(this@FloatingPlayerService).apply {
                     orientation = LinearLayout.HORIZONTAL
                     setBackgroundColor(Color.argb(90, 0, 0, 0))
@@ -202,20 +205,43 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
         val waffleButton = Button(this).apply {
             text = "☰"
             textSize = 16f
-            setPadding(12, 0, 12, 0)
+            setPadding(4, 0, 4, 0)
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, 48
+                48, 48
             )
             setOnClickListener { toggleMenu() }
         }
         bottomBar.addView(waffleButton)
 
-        activeSlot = FrameLayout(this).apply {
+        val moveButton = Button(this).apply {
+            text = "✥"
+            textSize = 16f
+            setPadding(4, 0, 4, 0)
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, 48
+                48, 48
             )
+            setOnTouchListener(object : View.OnTouchListener {
+                override fun onTouch(v: View, event: MotionEvent): Boolean {
+                    return handleMoveTouch(event)
+                }
+            })
         }
-        bottomBar.addView(activeSlot)
+        bottomBar.addView(moveButton)
+
+        val resizeButton = Button(this).apply {
+            text = "⤡"
+            textSize = 16f
+            setPadding(4, 0, 4, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                48, 48
+            )
+            setOnTouchListener(object : View.OnTouchListener {
+                override fun onTouch(v: View, event: MotionEvent): Boolean {
+                    return handleResizeTouch(event)
+                }
+            })
+        }
+        bottomBar.addView(resizeButton)
 
         outerLayout.addView(bottomBar, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
@@ -228,13 +254,15 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
         layoutParams = WindowManager.LayoutParams(
             windowWidth, windowHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
         )
         layoutParams.gravity = Gravity.TOP or Gravity.START
         layoutParams.x = 100
         layoutParams.y = 200
+        layoutParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
 
-        renderActiveControl()
         webView.loadUrl(pendingUrl)
         windowManager.addView(floatingView, layoutParams)
     }
@@ -251,11 +279,12 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
             setPadding(8, 8, 8, 8)
         }
         val items = listOf(
-            Triple("move", "Move", "Drag the ☰ handle"),
-            Triple("resize", "Resize", "Drag the bar to resize"),
-            Triple("lock", if (locked) "Unlock" else "Lock", "Block navigation"),
+            Triple("lock", if (locked) "Unlock" else "Lock", "Block navigation and redirects"),
+            Triple("rotate", "Rotate", "Switch portrait and landscape"),
             Triple("back", "Back", "Go back one page"),
             Triple("app", "App", "Return to the main app"),
+            Triple("copyurl", "Copy URL", "Copy the current page URL"),
+            Triple("newtab", "Open in New Tab", "Open this page in a new tab"),
             Triple("close", "Close", "Stop the floating player")
         )
         items.forEach { (key, title, subtitle) ->
@@ -276,7 +305,29 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
                         }
                         "back" -> goBack()
                         "lock" -> toggleLock()
-                        else -> setActiveControl(key)
+                        "rotate" -> {
+                            sendBroadcast(Intent("com.qq.qqplayer.TOGGLE_ORIENTATION").apply {
+                                setPackage(packageName)
+                            })
+                        }
+                        "copyurl" -> {
+                            val url = webView.url
+                            if (url != null) {
+                                val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("URL", url))
+                                android.widget.Toast.makeText(this@FloatingPlayerService, "URL copied", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        "newtab" -> {
+                            val url = webView.url
+                            if (url != null) {
+                                sendBroadcast(Intent("com.qq.qqplayer.NEW_TAB_URL").apply {
+                                    putExtra("url", url)
+                                    setPackage(packageName)
+                                })
+                                stopSelf()
+                            }
+                        }
                     }
                 }
             }
@@ -304,91 +355,6 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
         }
         windowManager.addView(menu, menuParams)
         menuView = menu
-    }
-
-    private fun setActiveControl(control: String) {
-        activeControl = control
-        renderActiveControl()
-    }
-
-    private fun renderActiveControl() {
-        activeSlot.removeAllViews()
-        activeSlot.setOnTouchListener(null)
-
-        when (activeControl) {
-            "move" -> {
-                activeSlot.addView(TextView(this).apply {
-                    text = "Move"
-                    setTextColor(Color.WHITE)
-                    textSize = 11f
-                    gravity = Gravity.CENTER
-                    setPadding(12, 0, 12, 0)
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT, 48
-                    )
-                })
-                activeSlot.setOnTouchListener(object : View.OnTouchListener {
-                    override fun onTouch(v: View, event: MotionEvent): Boolean {
-                        return handleMoveTouch(event)
-                    }
-                })
-            }
-            "resize" -> {
-                activeSlot.addView(TextView(this).apply {
-                    text = "⤡ Resize"
-                    setTextColor(Color.WHITE)
-                    textSize = 11f
-                    gravity = Gravity.CENTER
-                    setBackgroundColor(Color.argb(120, 255, 255, 255))
-                    layoutParams = FrameLayout.LayoutParams(120, 48)
-                })
-                activeSlot.setOnTouchListener(object : View.OnTouchListener {
-                    override fun onTouch(v: View, event: MotionEvent): Boolean {
-                        return handleResizeTouch(event)
-                    }
-                })
-            }
-            "lock" -> {
-                lockButton = Button(this).apply {
-                    text = if (locked) "Unlock" else "Lock"
-                    textSize = 10f
-                    setPadding(8, 0, 8, 0)
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT, 48
-                    )
-                    setOnClickListener { toggleLock() }
-                }
-                activeSlot.addView(lockButton)
-            }
-            "back" -> {
-                activeSlot.addView(Button(this).apply {
-                    text = "Back"
-                    textSize = 10f
-                    setPadding(8, 0, 8, 0)
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT, 48
-                    )
-                    setOnClickListener { goBack() }
-                })
-            }
-            "app" -> {
-                activeSlot.addView(Button(this).apply {
-                    text = "App"
-                    textSize = 10f
-                    setPadding(8, 0, 8, 0)
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.WRAP_CONTENT, 48
-                    )
-                    setOnClickListener {
-                        val intent = Intent(this@FloatingPlayerService, MainActivity::class.java).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        }
-                        startActivity(intent)
-                        stopSelf()
-                    }
-                })
-            }
-        }
     }
 
     private fun handleMoveTouch(event: MotionEvent): Boolean {
@@ -441,15 +407,10 @@ class FloatingPlayerService : Service(), ComponentCallbacks2 {
 
     private fun toggleLock() {
         locked = !locked
-        activeControl = "lock"
-        if (::lockButton.isInitialized) {
-            lockButton.text = if (locked) "Unlock" else "Lock"
-        }
         sendBroadcast(Intent("com.qq.qqplayer.LOCK_STATE").apply {
             putExtra("locked", locked)
             setPackage(packageName)
         })
-        renderActiveControl()
     }
 
     private fun goBack() {
