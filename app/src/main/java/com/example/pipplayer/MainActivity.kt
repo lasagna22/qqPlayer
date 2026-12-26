@@ -89,6 +89,13 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         }
     }
 
+    private val switchTabReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val index = intent?.getIntExtra("index", -1) ?: return
+            if (index in tabs.indices) switchToTab(index)
+        }
+    }
+
     private val orientationReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             toggleOrientation()
@@ -242,6 +249,13 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
             registerReceiver(newTabUrlReceiver, newTabFilter)
         }
 
+        val switchTabFilter = IntentFilter("com.qq.qqplayer.SWITCH_TAB")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(switchTabReceiver, switchTabFilter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(switchTabReceiver, switchTabFilter)
+        }
+
         val orientFilter = IntentFilter("com.qq.qqplayer.TOGGLE_ORIENTATION")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(orientationReceiver, orientFilter, RECEIVER_NOT_EXPORTED)
@@ -314,6 +328,25 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         return "https://duckduckgo.com/?q=" + Uri.encode(trimmed)
     }
 
+    private fun showLinkMenu(anchor: View, url: String) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add("Copy link").setOnMenuItemClickListener {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("URL", url))
+            Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show()
+            true
+        }
+        popup.menu.add("Open link").setOnMenuItemClickListener {
+            addTab(url, "Link")
+            true
+        }
+        popup.menu.add("Open in new tab").setOnMenuItemClickListener {
+            addTab(url, "Link")
+            true
+        }
+        popup.show()
+    }
+
     private fun createWebView(): WebView {
         val webView = WebView(this)
         val settings = webView.settings
@@ -327,6 +360,19 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         settings.setSupportZoom(true)
         settings.userAgentString = "Mozilla/5.0 (Linux; Android 13; SM-S901B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/112.0.0.0 Mobile Safari/537.36"
         settings.setGeolocationEnabled(false)
+
+        webView.setOnLongClickListener { v ->
+            val hit = webView.hitTestResult
+            val linkUrl = when (hit.type) {
+                WebView.HitTestResult.SRC_ANCHOR_TYPE,
+                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> hit.extra
+                else -> null
+            }
+            if (linkUrl != null && !linkUrl.startsWith("javascript:")) {
+                showLinkMenu(v, linkUrl)
+                true
+            } else false
+        }
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
@@ -635,7 +681,12 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
             return
         }
         val url = tabs.getOrNull(activeTabIndex)?.webView?.url ?: return
-        val serviceIntent = Intent(this, FloatingPlayerService::class.java).apply { putExtra("url", url) }
+        val serviceIntent = Intent(this, FloatingPlayerService::class.java).apply {
+            putExtra("url", url)
+            putStringArrayListExtra("tabTitles", ArrayList(tabs.map { it.title }))
+            putStringArrayListExtra("tabUrls", ArrayList(tabs.map { it.url }))
+            putExtra("activeTab", activeTabIndex)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)
         else startService(serviceIntent)
     }
@@ -672,6 +723,7 @@ class MainActivity : AppCompatActivity(), ComponentCallbacks2 {
         try { unregisterReceiver(lockReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(floatUrlReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(newTabUrlReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(switchTabReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(orientationReceiver) } catch (_: Exception) {}
         saveTabs()
         for (tab in tabs) {
